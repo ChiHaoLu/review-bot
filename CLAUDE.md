@@ -5,9 +5,10 @@
 當使用者要求將 PR Review 結果或留言發佈到 GitHub PR 時，請勿使用個人帳號的 `gh` 指令，必須使用 `~/pr_bot.py` 腳本以 GitHub App Bot 身分發送。若留言包含多行 Markdown 或特殊符號，請透過暫存檔或 stdin 傳遞內容，確保排版完整不跑版。
 
 ```bash
-~/pr_bot.py OWNER/REPO PR編號 --body-file review.md
+~/pr_bot.py OWNER/REPO PR編號 --model 模型名稱 --body-file review.md
 ```
 
+發佈 review 時用 `--model` 傳入你實際的模型名稱，腳本會自動加上頁尾，不要自己寫。
 結論是 LGTM 時加上 `--approve`，以 Bot 身分 Approve 並附上留言。加上 `--check` 只驗證憑證與 PR，不會留言。
 
 ## Code Review 角色

@@ -72,6 +72,10 @@ echo 'review bot test' | ~/pr_bot.py OWNER/REPO PR編號
 
 複製下方 [Usage Example](#usage-example) 的 prompt，換成你的 PR 和 `review-prompt.md` 的實際路徑，貼給能在你電腦上執行指令的 AI（例如 Claude Code）。想調整審查的角色或格式，直接改 `review-prompt.md`。
 
+有傳 `--model` 時，腳本會在留言最後加上固定格式的頁尾，請求者預設是 `gh` 登入的帳號，也可以用 `--requested-by` 指定：
+
+> 🤖 Reviewed by `MODEL` · requested by @USER
+
 ### 常見問題
 
 - **401**：Client ID 和私鑰不屬於同一個 App。
@@ -89,8 +93,9 @@ echo 'review bot test' | ~/pr_bot.py OWNER/REPO PR編號
 3. 不要修改專案裡的任何檔案。把 review 結果以 Markdown 寫到 /tmp 底下的新暫存檔。
 4. 用以下指令以 Bot 身分留言，不要用 gh 留言：
     ```
-   ~/pr_bot.py OWNER/REPO PR編號 --body-file 暫存檔路徑
+   ~/pr_bot.py OWNER/REPO PR編號 --model 你的模型名稱 --body-file 暫存檔路徑
     ```
+   --model 填你實際的模型名稱，腳本會自動加頁尾，不要自己寫在 review 裡。
    只有結論是 LGTM 時，才在指令最後加上 `--approve`，以 Bot 身分 Approve。
 5. 成功後把留言網址給我；失敗就把錯誤訊息給我，不要改用其他方式留言。
 ```
