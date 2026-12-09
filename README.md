@@ -19,6 +19,10 @@
 
 <img src="assets/approve.png" alt="Bot Approve PR，並列出確認過的項目" width="700">
 
+Intent table 會逐項對照你要的和 PR 實際做的（範例內容是虛構的）：
+
+<img src="assets/intent-table.png" alt="Intent table 範例：五個項目中有三個需要確認" width="700">
+
 ## SETUP
 
 從頭設定一個自己的 review bot（以 macOS 為例），約 10 分鐘。
