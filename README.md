@@ -1,5 +1,17 @@
 # REVIEW BOT
 
+讓 AI review PR，並以你自己的 GitHub App Bot 身分留言或 Approve。
+
+## DEMO
+
+發現問題時，依嚴重度列出並留言：
+
+<img src="assets/review.png" alt="Bot 在 PR 留言，指出一個必須修正的問題" width="700">
+
+沒有問題時，直接 Approve，並在最後附上模型與請求者：
+
+<img src="assets/approve.png" alt="Bot Approve PR，並列出確認過的項目" width="700">
+
 ## SETUP
 
 從頭設定一個自己的 review bot（以 macOS 為例），約 10 分鐘。
