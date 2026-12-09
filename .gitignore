@@ -1,0 +1,17 @@
+# 機密
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# macOS
+.DS_Store
+
+# 本機的 Claude 設定
+.claude/settings.local.json
