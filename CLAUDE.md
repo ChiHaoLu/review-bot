@@ -14,3 +14,7 @@
 ## Code Review 角色
 
 使用者要求 review PR 時，依照 `/Users/chihaolu/Desktop/project/review-bot/review-prompt.md` 的角色與輸出格式進行。
+
+## Intent Table
+
+使用者要求 intent table，或想知道 PR 怎麼達成目標、跟想的是否一樣時，依照 `/Users/chihaolu/Desktop/project/review-bot/intent-prompt.md` 進行。一般的 review 不用附上。

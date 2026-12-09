@@ -2,6 +2,13 @@
 
 讓 AI review PR，並以你自己的 GitHub App Bot 身分留言或 Approve。
 
+有兩種用法，可以分開用，也可以一起用：
+
+| | 回答什麼問題 | 規則 |
+| --- | --- | --- |
+| **Code review** | 這個 PR 有沒有問題？ | `review-prompt.md` |
+| **Intent table** | 這個 PR 做的跟我想的一樣嗎？ | `intent-prompt.md` |
+
 ## DEMO
 
 發現問題時，依嚴重度列出並留言：
@@ -97,6 +104,8 @@ echo 'review bot test' | ~/pr_bot.py OWNER/REPO PR編號
 
 ## Usage Example
 
+### Code review
+
 ```text
 請 review 這個 PR：strand-jam#13
 
@@ -110,4 +119,27 @@ echo 'review bot test' | ~/pr_bot.py OWNER/REPO PR編號
    --model 填你實際的模型名稱，腳本會自動加頁尾，不要自己寫在 review 裡。
    只有結論是 LGTM 時，才在指令最後加上 `--approve`，以 Bot 身分 Approve。
 5. 成功後把留言網址給我；失敗就把錯誤訊息給我，不要改用其他方式留言。
+```
+
+### Intent table
+
+把「我的期望」換成你心裡想的做法，寫得越具體，越看得出哪裡不一樣。沒有的話整行刪掉，AI 會改用 spec 和 PR 說明來對照。
+
+```text
+請為這個 PR 製作 intent table：strand-jam#13
+
+1. 先讀 /Users/chihaolu/Desktop/project/review-bot/intent-prompt.md，完全依照裡面的步驟與輸出格式進行。
+2. 我的期望：
+   - （例如）台上最多 7 人，包括自己
+   - （例如）換金鑰時聲音不能斷
+3. Spec：docs/develop/spec.md、docs/develop/work-breakdown.md
+4. 不要修改專案裡的任何檔案，結果直接回覆給我，不要留言到 PR。
+```
+
+想發到 PR 上的話，把第 4 點換成：
+
+```text
+4. 不要修改專案裡的任何檔案。把結果以 Markdown 寫到 /tmp 底下的新暫存檔，再用以下指令以 Bot 身分留言，不要用 gh 留言，也不要加 --approve：
+   ~/pr_bot.py OWNER/REPO PR編號 --model 你的模型名稱 --body-file 暫存檔路徑
+   成功後把留言網址給我；失敗就把錯誤訊息給我，不要改用其他方式留言。
 ```
