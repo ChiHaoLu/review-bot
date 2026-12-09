@@ -104,18 +104,8 @@ Code Review 的部分依序是以下內容，沒有的就略過：
 ~/pr_bot.py OWNER/REPO PR編號 --model 你的模型名稱 --head 這次審查的SHA --body-file review.md
 ```
 
-再依結論，從上往下選第一個符合的：
+`--head` 會寫進頁尾，下次複審時靠它知道改了哪些地方。
 
-| 結論 | 指令最後加上 |
-|---|---|
-| 有 🔴，包括上一輪還沒修的 | `--request-changes` |
-| LGTM，而且 Intent Table 沒有 ❌、🔀 或 🚧 | `--approve` |
-| 其他，而且 `--history` 寫「Bot 的 Request changes：有效」 | `--unblock` |
-| 其他 | 不用加，等我確認 |
-
-腳本說「拒絕」時，不要用別的方式送出：
-- **版本不同**：有人推了新的 commit。看完新的改動、更新 review，再用新的 SHA 送一次。
-- **CI 還沒全部通過，或 PR 還是草稿**：這次不要 Approve，照上表「其他」的方式送出，並告訴我原因。
-- **PR 已經關閉**：不要送出，直接告訴我。
+結論是 LGTM，而且 Intent Table 沒有 ❌、🔀 或 🚧 時，在指令最後加上 `--approve`，以 Bot 身分 Approve。其他情況只留言，等我確認。
 
 現在請開始製作 Intent Table，再檢查本次的程式碼變更。

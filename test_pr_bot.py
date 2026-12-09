@@ -7,8 +7,6 @@
 
 import contextlib
 import io
-import json
-import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -21,8 +19,8 @@ OWNER = {"login": "owner", "type": "User"}
 STRANGER = {"login": "stranger", "type": "User"}
 
 
-def pull(**kw):
-    return {"state": "open", "draft": False, "title": "t", "head": {"sha": NEW}, **kw}
+def pull():
+    return {"title": "t", "head": {"sha": NEW}}
 
 
 def item(user, body, when, assoc="NONE", **kw):
@@ -35,7 +33,7 @@ def review(user, state, when="1", **kw):
 
 
 class Base(unittest.TestCase):
-    def send(self, *flags, pr=None, checks="[]", stderr="", reviews=(), comments=(), inline=()):
+    def send(self, *flags, reviews=(), comments=(), inline=()):
         """執行腳本，回傳 (exit code, 寫入 GitHub 的請求, 輸出)。"""
         writes = []
 
@@ -56,14 +54,12 @@ class Base(unittest.TestCase):
                 return list(comments)
             if base.endswith("/pulls/1/comments"):
                 return list(inline)
-            return pr or pull()
+            return pull()
 
-        gh = subprocess.CompletedProcess([], 0, checks, stderr)
         with tempfile.NamedTemporaryFile("w", suffix=".md") as f, \
                 mock.patch.object(pr_bot, "call", call), \
                 mock.patch.object(pr_bot, "make_jwt", lambda c: "jwt"), \
                 mock.patch.object(pr_bot, "load_config", lambda: {"installation_id": ""}), \
-                mock.patch.object(pr_bot.subprocess, "run", lambda *a, **k: gh), \
                 mock.patch.object(pr_bot.sys, "argv", ["pr_bot.py", "o/r", "1", "--body-file", f.name, *flags]), \
                 contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(out):
             f.write("review")
@@ -72,72 +68,27 @@ class Base(unittest.TestCase):
         return code, writes, out.getvalue()
 
 
-class Verdict(Base):
-    def refused(self, *flags, why, **kw):
-        code, writes, out = self.send(*flags, **kw)
-        self.assertEqual((code, writes), (1, []))
-        self.assertIn(why, out)
+class Send(Base):
+    def test_approve(self):
+        code, writes, _ = self.send("--approve")
+        self.assertEqual((code, writes), (0, [("POST", "/repos/o/r/pulls/1/reviews",
+                                                {"event": "APPROVE", "body": "review"})]))
 
-    def test_approve_is_pinned_to_the_reviewed_commit(self):
-        checks = json.dumps([{"name": "a", "bucket": "pass"}, {"name": "b", "bucket": "skipping"}])
-        code, writes, _ = self.send("--approve", "--head", NEW, checks=checks)
-        self.assertEqual(code, 0)
-        self.assertEqual(writes, [("POST", "/repos/o/r/pulls/1/reviews",
-                                   {"event": "APPROVE", "body": "review", "commit_id": NEW})])
-
-    def test_approve_without_any_ci(self):
-        code, writes, _ = self.send("--approve", "--head", NEW, checks="", stderr="no checks reported on the 'x' branch")
-        self.assertEqual((code, len(writes)), (0, 1))
-
-    def test_new_commit_is_refused(self):
-        for flag in ("--approve", "--request-changes", "--unblock"):
-            self.refused(flag, "--head", OLD, why="跟審查的版本不同")
-
-    def test_closed_pr_is_refused(self):
-        for flag in ("--approve", "--request-changes", "--unblock"):
-            self.refused(flag, "--head", NEW, pr=pull(state="closed"), why="已經關閉")
-
-    def test_draft_is_not_approved(self):
-        self.refused("--approve", "--head", NEW, pr=pull(draft=True), why="草稿")
-
-    def test_unfinished_ci_is_not_approved(self):
-        for bucket in ("fail", "pending", "cancel"):
-            checks = json.dumps([{"name": "a", "bucket": "pass"}, {"name": "test", "bucket": bucket}])
-            self.refused("--approve", "--head", NEW, checks=checks, why=f"test（{bucket}）")
-
-    def test_unreadable_ci_is_not_approved(self):
-        self.refused("--approve", "--head", NEW, checks="", stderr="HTTP 500", why="讀不到 CI")
-
-    def test_request_changes_does_not_wait_for_ci(self):
-        checks = json.dumps([{"name": "test", "bucket": "fail"}])
-        code, writes, _ = self.send("--request-changes", "--head", NEW, checks=checks, pr=pull(draft=True))
-        self.assertEqual((code, writes[0][2]["event"]), (0, "REQUEST_CHANGES"))
-
-    def test_verdict_needs_head(self):
-        for flag in ("--approve", "--request-changes", "--unblock"):
-            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
-                pr_bot.parse_args(["o/r", "1", flag])
-
-    def test_plain_comment_still_works(self):
-        code, writes, _ = self.send(pr=pull(state="closed"))
+    def test_comment(self):
+        code, writes, _ = self.send()
         self.assertEqual((code, writes), (0, [("POST", "/repos/o/r/issues/1/comments", {"body": "review"})]))
-
-    def test_unblock_dismisses_only_the_bots_active_requests(self):
-        reviews = [
-            review(BOT, "CHANGES_REQUESTED", id=1), review(BOT, "APPROVED", id=2),
-            review(BOT, "DISMISSED", id=3), review(BOT, "CHANGES_REQUESTED", id=4),
-            review(OWNER, "CHANGES_REQUESTED", id=5), review(BOT, "CHANGES_REQUESTED", id=6),
-        ]
-        code, writes, _ = self.send("--unblock", "--head", NEW, reviews=reviews)
-        self.assertEqual(code, 0)
-        self.assertEqual([w[1] for w in writes], [
-            "/repos/o/r/issues/1/comments",
-            "/repos/o/r/pulls/1/reviews/4/dismissals", "/repos/o/r/pulls/1/reviews/6/dismissals",
-        ])
 
     def test_footer_records_the_commit(self):
         _, writes, _ = self.send("--model", "M 1", "--requested-by", "owner", "--head", NEW)
         self.assertTrue(writes[0][2]["body"].endswith(f"🤖 Reviewed by `M 1` at {NEW} · requested by @owner\n"))
+
+    def test_footer_without_commit(self):
+        _, writes, _ = self.send("--model", "M 1", "--requested-by", "owner")
+        self.assertTrue(writes[0][2]["body"].endswith("🤖 Reviewed by `M 1` · requested by @owner\n"))
+
+    def test_head_must_be_a_full_sha(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            pr_bot.parse_args(["o/r", "1", "--head", "abc1234"])
 
 
 class History(Base):
@@ -150,7 +101,7 @@ class History(Base):
 
     def test_first_review(self):
         out = self.history(comments=[item(OWNER, "hi", "1", "OWNER")])
-        self.assertIn(f"目前的版本：{NEW}\n上次審查的版本：沒審過\nBot 的 Request changes：沒有\n", out)
+        self.assertIn(f"目前的版本：{NEW}\n上次審查的版本：沒審過\n", out)
 
     def test_old_comment_without_commit(self):
         self.assertIn("上次審查的版本：沒有記錄", self.history(comments=[item(BOT, "old review", "1")]))
@@ -179,7 +130,6 @@ class History(Base):
         self.assertLess(out.index("@owner 行內留言 a.py:7"), out.index("不用改"))
         self.assertNotIn("都不用改", out)
         self.assertNotIn("coverage", out)
-        self.assertIn("Bot 的 Request changes：有效", out)
 
     def test_reads_every_page(self):
         pages = [[{"n": i} for i in range(100)], [{"n": 100}]]

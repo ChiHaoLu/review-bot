@@ -3,16 +3,14 @@
 # requires-python = ">=3.10"
 # dependencies = ["PyJWT[crypto]>=2.10", "requests>=2.32"]
 # ///
-"""以 GitHub App Bot 身分 review PR。
+"""以 GitHub App Bot 身分在 PR 留言或 Approve。
 
-  ~/pr_bot.py OWNER/REPO PR編號 --body-file review.md             留言（也可以從 stdin 傳入）
-  ~/pr_bot.py OWNER/REPO PR編號 --history                         讀之前的 review 和回覆，不留言
-  ~/pr_bot.py OWNER/REPO PR編號 --check                           只驗證憑證與 PR，不留言
-
-發佈 review 時加上 --model 模型名稱 --head 審查的SHA，會附上頁尾。結論用以下其中一個：
-  --approve           留言並 Approve。有新 commit、CI 沒過或 PR 是草稿時會拒絕
-  --request-changes   留言並 Request changes
-  --unblock           留言，並撤銷 Bot 之前的 Request changes
+  ~/pr_bot.py OWNER/REPO PR編號 --body-file review.md
+  ~/pr_bot.py OWNER/REPO PR編號 < review.md
+  ~/pr_bot.py OWNER/REPO PR編號 --approve --body-file review.md   留言並 Approve
+  ~/pr_bot.py OWNER/REPO PR編號 --model 模型名稱 --head SHA --body-file review.md   附上頁尾
+  ~/pr_bot.py OWNER/REPO PR編號 --history      讀之前的 review 和回覆，不留言
+  ~/pr_bot.py OWNER/REPO PR編號 --check        只驗證憑證與 PR，不留言
 
 設定（環境變數優先，其次 ~/.config/pr-bot/config.json）：
   PR_BOT_PEM_PATH         pem_path          預設 ~/.config/pr-bot/private-key.pem
@@ -164,50 +162,8 @@ def make_body(args):
     return body
 
 
-def ci_problems(repo, pr):
-    """還沒過的 CI。用 gh 讀，App 就不用多開權限。"""
-    try:
-        r = subprocess.run(["gh", "pr", "checks", str(pr), "-R", repo, "--json", "name,bucket"],
-                           capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise BotError(f"讀不到 CI 結果：{e}")
-    if "no checks reported" in r.stderr:
-        return []
-    try:
-        checks = json.loads(r.stdout)
-    except ValueError:
-        raise BotError(f"讀不到 CI 結果：{r.stderr.strip()}")
-    return [f"{c['name']}（{c['bucket']}）" for c in checks if c["bucket"] not in ("pass", "skipping")]
-
-
-def ensure_ready(args, pr):
-    """送出結論前的檢查，有問題就拒絕。"""
-    if pr["state"] != "open":
-        raise BotError("拒絕送出：PR 已經關閉")
-    if pr["head"]["sha"] != args.head:
-        raise BotError(f"拒絕送出：PR 的最新版本是 {pr['head']['sha']}，跟審查的版本不同")
-    if args.approve:
-        if pr["draft"]:
-            raise BotError("拒絕 Approve：PR 還是草稿")
-        problems = ci_problems(args.repo, args.pr)
-        if problems:
-            raise BotError(f"拒絕 Approve：CI 還沒全部通過：{'、'.join(problems)}")
-
-
 def is_bot(user, bot):
     return bool(user) and user["login"] == bot and user["type"] == "Bot"
-
-
-def blocking_reviews(reviews, bot):
-    """Bot 最後一次 Approve 之後、還有效的 Request changes。"""
-    blocking = []
-    for r in reviews:
-        if is_bot(r["user"], bot):
-            if r["state"] == "APPROVED":
-                blocking = []
-            elif r["state"] == "CHANGES_REQUESTED":
-                blocking.append(r)
-    return blocking
 
 
 def format_history(pr, comments, reviews, inline, bot):
@@ -233,8 +189,7 @@ def format_history(pr, comments, reviews, inline, bot):
 
     reviewed = any(mine for _, _, mine, _ in entries)
     head = [f"目前的版本：{pr['head']['sha']}",
-            f"上次審查的版本：{last or ('沒有記錄' if reviewed else '沒審過')}",
-            f"Bot 的 Request changes：{'有效' if blocking_reviews(reviews, bot) else '沒有'}"]
+            f"上次審查的版本：{last or ('沒有記錄' if reviewed else '沒審過')}"]
     return "\n".join(head + [""] + out)
 
 
@@ -261,30 +216,20 @@ def run(args):
 
     token = token["token"]
     pulls, issues = f"/repos/{repo}/pulls/{args.pr}", f"/repos/{repo}/issues/{args.pr}"
-    bot = reviews = None
-    if args.history or args.unblock:
-        bot = call("GET", "/app", app_jwt, 200, "讀取 App")["slug"] + "[bot]"
-        reviews = get_all(f"{pulls}/reviews", token, "讀取 review")
     if args.history:
-        print(format_history(pr, get_all(f"{issues}/comments", token, "讀取留言"), reviews,
+        bot = call("GET", "/app", app_jwt, 200, "讀取 App")["slug"] + "[bot]"
+        print(format_history(pr, get_all(f"{issues}/comments", token, "讀取留言"),
+                             get_all(f"{pulls}/reviews", token, "讀取 review"),
                              get_all(f"{pulls}/comments", token, "讀取行內留言"), bot))
         return 0
 
-    if args.approve or args.request_changes or args.unblock:
-        ensure_ready(args, pr)
-    if args.approve or args.request_changes:
-        event, what = ("APPROVE", "Approve") if args.approve else ("REQUEST_CHANGES", "Request changes")
-        review = call("POST", f"{pulls}/reviews", token, 200, what,
-                      {"event": event, "body": body, "commit_id": args.head})
+    if args.approve:
+        review = call("POST", f"{pulls}/reviews", token, 200, "Approve", {"event": "APPROVE", "body": body})
         print(review["html_url"])
         return 0
 
     comment = call("POST", f"{issues}/comments", token, 201, "留言", {"body": body})
     print(comment["html_url"])
-    if args.unblock:
-        for r in blocking_reviews(reviews, bot):
-            call("PUT", f"{pulls}/reviews/{r['id']}/dismissals", token, 200,
-                 "留言已送出，但撤銷 Request changes ", {"message": f"必改的問題都修好了：{comment['html_url']}"})
     return 0
 
 
@@ -321,17 +266,12 @@ def parse_args(argv=None):
     p.add_argument("--body-file", metavar="FILE", help="Markdown 留言檔；省略或填 - 則讀 stdin")
     p.add_argument("--model", type=model_type, help="做 review 的 AI 模型；填了才會加頁尾")
     p.add_argument("--requested-by", type=user_type, metavar="USER", help="頁尾的請求者，預設為 gh 登入的帳號")
-    p.add_argument("--head", type=sha_type, metavar="SHA", help="這次審查的 commit；送出結論時必填")
+    p.add_argument("--head", type=sha_type, metavar="SHA", help="審查的 commit，會寫進頁尾，下次複審用")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--approve", action="store_true", help="Approve PR，並附上留言內容")
-    mode.add_argument("--request-changes", action="store_true", help="Request changes，並附上留言內容")
-    mode.add_argument("--unblock", action="store_true", help="留言，並撤銷 Bot 之前的 Request changes")
     mode.add_argument("--history", action="store_true", help="印出之前的 review 和回覆，不留言")
     mode.add_argument("--check", action="store_true", help="只驗證，不留言")
-    args = p.parse_args(argv)
-    if (args.approve or args.request_changes or args.unblock) and not args.head:
-        p.error("--approve、--request-changes、--unblock 要一起用 --head 填這次審查的 SHA")
-    return args
+    return p.parse_args(argv)
 
 
 def main():
