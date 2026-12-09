@@ -8,7 +8,8 @@
   ~/pr_bot.py OWNER/REPO PR編號 --body-file review.md
   ~/pr_bot.py OWNER/REPO PR編號 < review.md
   ~/pr_bot.py OWNER/REPO PR編號 --approve --body-file review.md   留言並 Approve
-  ~/pr_bot.py OWNER/REPO PR編號 --model 模型名稱 --body-file review.md   附上頁尾
+  ~/pr_bot.py OWNER/REPO PR編號 --model 模型名稱 --head SHA --body-file review.md   附上頁尾
+  ~/pr_bot.py OWNER/REPO PR編號 --history      讀之前的 review 和回覆，不留言
   ~/pr_bot.py OWNER/REPO PR編號 --check        只驗證憑證與 PR，不留言
 
 設定（環境變數優先，其次 ~/.config/pr-bot/config.json）：
@@ -37,6 +38,8 @@ DEFAULTS = {
     "pem_path": str(CONFIG_DIR / "private-key.pem"),
     "installation_id": "",
 }
+TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")  # 這些人的回覆才算數
+SHA = r"[0-9a-f]{40}"
 LOGIN = r"[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})"
 MAX_BODY = 65536  # GitHub 單則留言上限
 
@@ -109,6 +112,16 @@ def call(method, path, token, expect, what, body=None):
     return data
 
 
+def get_all(path, token, what):
+    items, page = [], 1
+    while True:
+        batch = call("GET", f"{path}?per_page=100&page={page}", token, 200, what)
+        items += batch
+        if len(batch) < 100:
+            return items
+        page += 1
+
+
 def read_body(body_file):
     if body_file and body_file != "-":
         try:
@@ -141,14 +154,47 @@ def make_body(args):
     body = read_body(args.body_file)
     if args.model:
         user = args.requested_by or github_user()
-        body = f"{body.rstrip()}\n\n---\n🤖 Reviewed by `{args.model}` · requested by @{user}\n"
+        # SHA 不加反引號，GitHub 才會變成連結；--history 也靠它找上次審查的版本
+        at = f" at {args.head}" if args.head else ""
+        body = f"{body.rstrip()}\n\n---\n🤖 Reviewed by `{args.model}`{at} · requested by @{user}\n"
     if len(body) > MAX_BODY:
         raise BotError(f"留言共 {len(body)} 字元，超過 GitHub 上限 {MAX_BODY}")
     return body
 
 
+def is_bot(user, bot):
+    return bool(user) and user["login"] == bot and user["type"] == "Bot"
+
+
+def format_history(pr, comments, reviews, inline, bot):
+    """Bot 自己的 review，加上有權限的人的回覆；其他人的留言不列，避免有人混進指示。"""
+    entries, last = [], None
+    for kind, items in (("留言", comments), ("review", reviews), ("行內留言", inline)):
+        for i in items:
+            mine = is_bot(i["user"], bot)
+            human = bool(i["user"]) and i["user"]["type"] == "User" and i["author_association"] in TRUSTED
+            if (mine or human) and (i["body"] or "").strip():
+                entries.append((i.get("submitted_at") or i.get("created_at") or "", kind, mine, i))
+    entries.sort(key=lambda e: e[0])
+
+    out = []
+    for when, kind, mine, i in entries:
+        if mine:
+            footer = re.search(rf"^🤖 Reviewed by `[^`]+` at ({SHA}) ", i["body"], re.M)
+            last = footer[1] if footer else i.get("commit_id") if kind == "review" else last
+        who = "Bot" if mine else f"@{i['user']['login']}"
+        state = f" {i['state']}" if kind == "review" else ""
+        where = f" {i['path']}:{i.get('line') or i.get('original_line') or ''}" if kind == "行內留言" else ""
+        out.append(f"===== {who} {kind}{state}{where} {when}\n{i['html_url']}\n\n{i['body'].strip()}\n")
+
+    reviewed = any(mine for _, _, mine, _ in entries)
+    head = [f"目前的版本：{pr['head']['sha']}",
+            f"上次審查的版本：{last or ('沒有記錄' if reviewed else '沒審過')}"]
+    return "\n".join(head + [""] + out)
+
+
 def run(args):
-    body = None if args.check else make_body(args)
+    body = None if args.check or args.history else make_body(args)
     config = load_config()
     app_jwt = make_jwt(config)
     repo = args.repo
@@ -168,14 +214,21 @@ def run(args):
         print(f"PR：{pr['title']}\nInstallation ID：{inst}\n留言權限：{'有' if can_write else '沒有'}")
         return 0 if can_write else 1
 
+    token = token["token"]
+    pulls, issues = f"/repos/{repo}/pulls/{args.pr}", f"/repos/{repo}/issues/{args.pr}"
+    if args.history:
+        bot = call("GET", "/app", app_jwt, 200, "讀取 App")["slug"] + "[bot]"
+        print(format_history(pr, get_all(f"{issues}/comments", token, "讀取留言"),
+                             get_all(f"{pulls}/reviews", token, "讀取 review"),
+                             get_all(f"{pulls}/comments", token, "讀取行內留言"), bot))
+        return 0
+
     if args.approve:
-        review = call("POST", f"/repos/{repo}/pulls/{args.pr}/reviews", token["token"], 200,
-                      "Approve", {"event": "APPROVE", "body": body})
+        review = call("POST", f"{pulls}/reviews", token, 200, "Approve", {"event": "APPROVE", "body": body})
         print(review["html_url"])
         return 0
 
-    comment = call("POST", f"/repos/{repo}/issues/{args.pr}/comments", token["token"], 201,
-                   "留言", {"body": body})
+    comment = call("POST", f"{issues}/comments", token, 201, "留言", {"body": body})
     print(comment["html_url"])
     return 0
 
@@ -202,14 +255,21 @@ def parse_args(argv=None):
             raise argparse.ArgumentTypeError("GitHub 帳號格式錯誤")
         return s
 
+    def sha_type(s):
+        if not re.fullmatch(SHA, s):
+            raise argparse.ArgumentTypeError("要填完整的 40 字 commit SHA")
+        return s
+
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("repo", type=repo_type, metavar="OWNER/REPO")
     p.add_argument("pr", type=pr_type, metavar="PR")
     p.add_argument("--body-file", metavar="FILE", help="Markdown 留言檔；省略或填 - 則讀 stdin")
     p.add_argument("--model", type=model_type, help="做 review 的 AI 模型；填了才會加頁尾")
     p.add_argument("--requested-by", type=user_type, metavar="USER", help="頁尾的請求者，預設為 gh 登入的帳號")
+    p.add_argument("--head", type=sha_type, metavar="SHA", help="審查的 commit，會寫進頁尾，下次複審用")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--approve", action="store_true", help="Approve PR，並附上留言內容")
+    mode.add_argument("--history", action="store_true", help="印出之前的 review 和回覆，不留言")
     mode.add_argument("--check", action="store_true", help="只驗證，不留言")
     return p.parse_args(argv)
 
